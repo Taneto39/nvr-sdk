@@ -13,7 +13,7 @@ On a Hik DVR with analog inputs, an analog camera is written a<N>, e.g. dvr:a1
         cam.download(start_dt, end_dt, "chunk.mp4")   # True / False / None (no recording)
         cam.rtsp_url()                                 # live main stream (holds the password -- never print)
 
-        cam.snapshot(t, "x.jpg")                       # still from recorded footage at t (RTSP, no SDK login)
+        cam.snapshot(t, "x.jpg")                       # still from recorded footage at t (RTSP)
         cam.snapshots(times, "out/")                   # many at once, skipping ones already there
 
 Try it against a real NVR:
@@ -132,10 +132,13 @@ class _Session:
         self.max_connections = max_connections
         self.slots = threading.BoundedSemaphore(max_connections)
         self.refs = 0
-        # The SDK login is lazy: RTSP (rtsp_url / snapshot) needs no SDK, no DLLs and
-        # not even the SDK port open, so only download*() pays for it.
+        # The SDK login is lazy: RTSP (rtsp_url / snapshot) works without the SDK, its
+        # DLLs or its port. Only download*() requires it; RTSP of a Hik IP camera tries
+        # it once, to count the analog inputs (analog_inputs()).
         self.mod = None
         self._login_lock = threading.Lock()
+        self._analog_lock = threading.Lock()
+        self._analog_tried = False
         self.chan_num = 0                # analog inputs (Hik DVR only), known after login
 
     def login(self):
@@ -167,6 +170,19 @@ class _Session:
                 self._kf_lock = threading.Lock()
                 self._kf_free, self._kf_all = [], []   # extra logins for download_keyframes
                 self.mod = dahua_sdk
+
+    def analog_inputs(self):
+        """Number of analog inputs of a Hik device (0 = pure NVR). Needs an SDK login, tried
+        once; if that fails, warns and assumes 0, so RTSP still works without the SDK."""
+        with self._analog_lock:
+            if self.mod is None and not self._analog_tried:
+                self._analog_tried = True
+                try:
+                    self.login()
+                except Exception as e:      # no DLLs, not Windows, SDK port closed, ...
+                    print(f"WARNING: {self.name}: SDK login failed ({e}); assuming no analog inputs -- "
+                          f"on a hybrid DVR, RTSP would show the wrong camera", file=sys.stderr)
+        return self.chan_num
 
     def sdk_channel(self, camera_no):
         self.login()
@@ -256,7 +272,7 @@ class _Session:
 
 # --------------------------------------------------------------------------
 # Snapshot: one still picture from *recorded* footage at a wall-clock time,
-# pulled over RTSP playback (no SDK login). See CONTEXT.md for the three
+# pulled over RTSP playback. See CONTEXT.md for the three
 # Precisions. Both methods come from an earlier tool that used them for months
 # on a Hikvision NVR. Dahua's /cam/playback URL is NOT yet verified on a real NVR.
 # --------------------------------------------------------------------------
@@ -366,14 +382,13 @@ class Camera:
 
     @property
     def _rtsp_ch(self):
-        """RTSP channel id. Hik analog aN -> N. Hik IP camera N -> N on a pure NVR, but
-        start_dchan+N-1 (33 = D1) on a DVR with analog inputs -- only known after an SDK
-        login, so without one an IP camera on such a DVR gets the pure-NVR number."""
+        """RTSP channel id. Hik analog aN -> N. Hik IP camera N -> N after the analog
+        inputs: N on a pure NVR, 5 = D1 on a 4-input DVR, 33 = D1 on a 32-input one (not
+        the SDK channel number, which starts at 33 on all of them)."""
         analog, n = split_camera_no(self.camera_no)
-        s = self.session
-        if not analog and s.chan_num:
-            return s.first_channel + n - 1
-        return n
+        if analog or self.cfg["vendor"] != "hik":
+            return n
+        return self.session.analog_inputs() + n
 
     def rtsp_url(self, main=True):
         c = self.cfg
@@ -390,7 +405,7 @@ class Camera:
 
     def login(self):
         """Log in to the SDK now instead of at the first download -- to fail early on a
-        bad password / unreachable SDK port. snapshot() and rtsp_url() never need it."""
+        bad password / unreachable SDK port. snapshot() and rtsp_url() work without it."""
         self.session.sdk_channel(self.camera_no)   # logs in, and rejects an analog input the DVR lacks
         return self
 
@@ -641,7 +656,7 @@ if __name__ == "__main__":
     sub.add_parser("list", help="list the NVRs in nvrs.env (no passwords)")
     lc = sub.add_parser("cameras", help="camera numbers + names set on an NVR (SDK login)")
     lc.add_argument("nvr", help="NVR name from nvrs.env, e.g. home-hik")
-    sn = sub.add_parser("snapshot", help="one picture from recorded footage (RTSP, no SDK login)")
+    sn = sub.add_parser("snapshot", help="one picture from recorded footage (RTSP)")
     sn.add_argument("camera", help="<NVR name>:<camera no>, e.g. home-hik:15")
     sn.add_argument("time", help='"YYYY-mm-dd HH:MM[:SS]" local time')
     sn.add_argument("dst", help="output .jpg")
