@@ -63,8 +63,11 @@ print(list_cameras("home-hik"))                 # [(1, "Front gate"), (2, "Garag
 ```
 
 Cameras on the same NVR share one SDK login. The login is lazy -- RTSP calls
-(`rtsp_url`, `snapshot`) never need it; call `cam.login()` to fail early on a bad
-password. `rtsp_url()` / `playback_url()` contain the password: never print them.
+(`rtsp_url`, `snapshot`) work without it; call `cam.login()` to fail early on a bad
+password. For a Hikvision IP camera they try it once, because the RTSP channel number
+comes after the device's analog inputs; if it fails they print a warning and assume a
+pure NVR (no analog inputs). `rtsp_url()` / `playback_url()` contain the password:
+never print them.
 
 ### Camera picker
 
@@ -102,8 +105,7 @@ python nvr.py snapshots home-hik:15 --days-back 7 --every 1h   # -> ./output/
 ## Snapshots
 
 `cam.snapshot(t, dst, precision=...)` saves one still from *recorded* footage over
-RTSP playback (no SDK login, no DLLs) and returns the time it was requested at, or
-`None` (reason in `cam.last_snapshot_error`).
+RTSP playback and returns the time it was requested at, or `None` (reason in `cam.last_snapshot_error`).
 
 | Precision | Picture |
 |---|---|
